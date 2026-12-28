@@ -4,8 +4,8 @@
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
-use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, header};
+use axum::response::{Html, IntoResponse, Response};
 use axum::{Router, routing::get};
 use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
@@ -305,8 +305,22 @@ pub fn router(set: Settings) -> Router {
     });
     Router::new()
         .route("/v1/transfers", get(connect))
+        .route("/holen", get(page))
         .route("/gesund", get(|| async { "ok" }))
         .with_state(s)
+}
+/// For people who open the link in a browser. The code stays behind the `#`, so
+/// it never gets here.
+async fn page() -> Response {
+    let safe = [
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+        ),
+    ];
+    (safe, Html(include_str!("holen.html"))).into_response()
 }
 async fn connect(
     State(s): State<Arc<Shared>>,

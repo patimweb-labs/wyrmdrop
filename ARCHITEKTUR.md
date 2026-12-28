@@ -1,5 +1,7 @@
 # WyrmDrop · Architektur und Sicherheitsgrenzen
 
+> Ursprünglicher Plan. Transport und Kopplung sind anders gelöst: QUIC statt WebRTC, SPAKE2 statt Prüftext. Die Gründe stehen in [docs/STATUS.md](docs/STATUS.md).
+
 ## Weg einer Datei
 
 Rust mit eframe für den Desktop, separaten Modulen für Transferzustand, Dateisystem und WebRTC. Tokio-Vermittler über WSS mit TLS 1.3, optional coturn. Standarddeployment TCP 443, für TURN zusätzlich UDP 3478 und expliziter UDP-Relay-Bereich. Kurzlebige TURN-Zugänge und Kontingente. Keine Routerfreigaben beim Nutzer voraussetzen. Bei gesperrtem UDP TURN/TLS separat erproben.

@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 use wyrmdrop_core::code::Code;
 use wyrmdrop_core::files::{Manifest, Selection};
-use wyrmdrop_core::secure::{Meeting, Role, Root, WRONG};
+use wyrmdrop_core::secure::{Meeting, Role, Root};
 use wyrmdrop_core::store::{Existing, Store};
 use wyrmdrop_core::wire::{Inner, ToDevice, ToServer};
 
@@ -63,6 +63,8 @@ pub enum Do {
         skip: Vec<u32>,
     },
     Pause(bool),
+    /// The sender goes no faster than this many bytes a second. 0 ends that.
+    Limit(u64),
     End,
 }
 pub struct Session {
@@ -102,6 +104,7 @@ struct Ctx {
     tried: bool,
     approved: bool,
     paused: bool,
+    limit: u64,
     show: watch::Sender<View>,
     acts: mpsc::Receiver<Do>,
     up: mpsc::Sender<Up>,
@@ -141,6 +144,7 @@ fn start(meet: Meet, side: Side, first: ToServer, code: Option<Code>) -> Session
                 tried: false,
                 approved: false,
                 paused: false,
+                limit: 0,
                 show,
                 acts,
                 up: line.up.clone(),
@@ -173,6 +177,7 @@ async fn run(mut c: Ctx, mut news: mpsc::Receiver<News>) -> Result<()> {
                 },
                 a = c.acts.recv() => match a {
                     Some(Do::Pause(on)) => c.pause(on),
+                    Some(Do::Limit(bytes)) => c.limit = bytes,
                     Some(Do::End) | None => return c.leave().await,
                     _ => (),
                 },
@@ -219,7 +224,9 @@ async fn run(mut c: Ctx, mut news: mpsc::Receiver<News>) -> Result<()> {
                     let _ = up.send(Up::Text(ToServer::Leave {})).await;
                     match c.role() {
                         Role::Sender => bail!(GUESSED),
-                        Role::Receiver => bail!("{WRONG}. Lass dir einen neuen geben."),
+                        Role::Receiver => {
+                            bail!("Der Code stimmt nicht. Lass dir einen neuen geben.")
+                        }
                     }
                 }
                 let _ = up.send(Up::Text(ToServer::Again { round })).await;
@@ -316,7 +323,10 @@ impl Ctx {
             Role::Receiver => self.take(&mut safe).await,
         };
         if !matches!(end, Ok(false)) {
-            if end.is_err() {
+            if let Err(e) = &end {
+                // Said at once, the farewell may take a while.
+                self.show
+                    .send_modify(|v| (v.phase, v.end) = (Phase::Ended, e.to_string()));
                 let _ = timeout(Duration::from_secs(1), safe.say(&Inner::Cancel {})).await;
             }
             // Everything that was said still goes out.
@@ -388,6 +398,7 @@ impl Ctx {
         let flow = Arc::new(Flow::default());
         let _stop = Stop(flow.clone());
         flow.pause(self.paused);
+        flow.limit(self.limit);
         let (mut started, mut known) = (false, false);
         let (mut base, mut open) = (0, HashMap::<u32, u8>::new());
         loop {
@@ -403,6 +414,10 @@ impl Ctx {
                         self.pause(on);
                         flow.pause(on || self.show.borrow().paused.1);
                         line!(safe.say(&Inner::Pause { on }).await);
+                    }
+                    Some(Do::Limit(bytes)) => {
+                        self.limit = bytes;
+                        flow.limit(bytes);
                     }
                     Some(Do::End) | None => bail!(LEFT),
                     _ => (),

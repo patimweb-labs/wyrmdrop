@@ -343,6 +343,72 @@ async fn a_file_that_changes_stays_out() {
     assert_eq!((v.saved, v.left_out), (1, 1));
     assert!(!to.path().join("x/a").exists() && to.path().join("x/b").exists());
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sender_can_go_slower() {
+    let at = server(60).await;
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let f = from.path().join("a.bin");
+    std::fs::write(&f, content(6_000_000, 5)).unwrap();
+    let (a, b) = (meet(at, "Bragi", false), meet(at, "Mira", false));
+    let (s, mut r) = paired(a, b, pick(&f)).await;
+    s.act.send(Do::Limit(2_000_000)).await.unwrap();
+    let began = Instant::now();
+    r.act.send(accept(to.path())).await.unwrap();
+    until(&mut r, |v| v.phase == Phase::Done).await;
+    let took = began.elapsed().as_secs_f32();
+    assert!((2.7..5.).contains(&took), "{took}");
+    assert_eq!(sum(&f), sum(&to.path().join("a.bin")));
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn ten_thousand_small_files_arrive() {
+    let at = server(60).await;
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let top = from.path().join("viele");
+    for d in 0..100 {
+        let d = top.join(format!("ordner {d}"));
+        std::fs::create_dir_all(&d).unwrap();
+        for i in 0..100 {
+            std::fs::write(d.join(format!("{i}.txt")), content(i * 5, i as u8)).unwrap();
+        }
+    }
+    let (a, b) = (meet(at, "Bragi", false), meet(at, "Mira", false));
+    let (_s, mut r) = paired(a, b, pick(&top)).await;
+    let began = Instant::now();
+    r.act.send(accept(to.path())).await.unwrap();
+    let v = until(&mut r, |v| v.phase == Phase::Done).await;
+    println!("10.000 Dateien in {:?}", began.elapsed());
+    assert_eq!((v.saved, v.left_out), (10_000, 0));
+    for (d, i) in [(0, 0), (42, 99), (99, 50)] {
+        let name = format!("viele/ordner {d}/{i}.txt");
+        assert_eq!(
+            std::fs::read(to.path().join(name)).unwrap(),
+            content(i * 5, i as u8)
+        );
+    }
+}
+/// `WYRMDROP_VOLL` is a folder with less than 30 MB left.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a small disk"]
+async fn a_full_disk_says_so() {
+    let at = server(60).await;
+    let from = tempfile::tempdir().unwrap();
+    let to = std::path::PathBuf::from(std::env::var("WYRMDROP_VOLL").unwrap());
+    let f = from.path().join("a.bin");
+    std::fs::write(&f, content(30_000_000, 6)).unwrap();
+    let (a, b) = (meet(at, "Bragi", false), meet(at, "Mira", false));
+    let (mut s, mut r) = paired(a, b, pick(&f)).await;
+    r.act.send(accept(&to)).await.unwrap();
+    for x in [&mut r, &mut s] {
+        let end = x.view.wait_for(|v| v.phase == Phase::Ended);
+        let v = timeout(Duration::from_secs(20), end)
+            .await
+            .unwrap()
+            .unwrap()
+            .clone();
+        println!("Ende: {}", v.end);
+    }
+    assert!(!to.join("a.bin").exists());
+}
 #[cfg(target_os = "linux")]
 fn memory(what: &str) -> u64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap();

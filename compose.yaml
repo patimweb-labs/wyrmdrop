@@ -1,0 +1,29 @@
+# Einstellungen stehen in .env (Vorlage: .env.example).
+services:
+  wyrmdrop:
+    build:
+      context: .
+      args:
+        JOBS: "${WYRMDROP_BAU_JOBS:-2}"
+    image: wyrmdrop-server:local
+    init: true
+    restart: unless-stopped
+    environment:
+      WYRMDROP_KENNWORT: "${WYRMDROP_KENNWORT:?Bitte in .env setzen}"
+      WYRMDROP_PROXY: "${WYRMDROP_PROXY:-1}"
+      WYRMDROP_UDP_PORT: "${WYRMDROP_UDP_PORT:-8444}"
+    ports:
+      # Nur für den Proxy davor, der die Verschlüsselung mitbringt.
+      - "${WYRMDROP_ADRESSE:-127.0.0.1:8097}:8080/tcp"
+      # Freiwillig: Hier erfahren Geräte ihre eigene Adresse für den direkten Weg.
+      - "${WYRMDROP_UDP_PORT:-8444}:8444/udp"
+    mem_limit: "${WYRMDROP_RAM:-256m}"
+    pids_limit: 64
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

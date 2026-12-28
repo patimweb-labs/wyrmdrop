@@ -1,6 +1,6 @@
 # Stand
 
-Stand 28.12.2026, Version 0.1.0. Kern, Vermittler und Übertragung laufen auf Linux. Die App fehlt noch. Kein Release, nicht unabhängig geprüft.
+Stand 28.12.2026, Version 0.1.0. App, Vermittler und Übertragung laufen auf Linux. Kein Release, nicht unabhängig geprüft.
 
 ## Abweichungen vom Plan
 
@@ -28,19 +28,35 @@ Danach schützt Noise (NNpsk0, ChaCha20-Poly1305) jede Verbindung mit frischen S
 | D3 | Quelle ändert sich vor dem Senden | Datei bleibt aus, der Rest kommt an |
 | D4 | Pause und Ende von beiden Seiten | bestanden, Ende unter 4 s |
 
-Messung mit 2 GiB, Vermittler und beide Geräte in einem Prozess:
+| D3 | Empfänger mitten in der Übertragung mit SIGKILL beendet, neu gestartet, neuer Code | geht weiter: 18 von 97 MB waren schon da, alle Dateien gleich |
+| D4 | 10.000 kleine Dateien in 100 Ordnern | 3,2 s, vollständig |
+| D4 | Zielordner mit 20 MB für 30 MB | „Schreiben nicht möglich“, keine scheinbar fertige Datei |
+| D4 | 2 % der UDP-Pakete verworfen (nftables im eigenen Netz-Namensraum) | direkter Weg, Prüfsummen gleich |
+| D4 | Tempo auf 2 MB/s begrenzt | 6 MB brauchen etwa 3 s |
+| D4 | Angefangenes löschen | nur der Teilordner verschwindet (Test im Kern) |
+
+App: zwei echte Fenster auf eigenen Bildschirmen (Xvfb), vom Code bis „Übertragung fertig“, mit Pause und Fortsetzen, Inhalt danach mit `diff -r` verglichen. Dazu Breite 380 Punkte auf Ukrainisch, Einstellungen und drei Designs angesehen. Dateien kamen dabei als Aufrufargumente in die App.
+
+Container: mit Podman gebaut, nur lesbar und ohne Rechte gestartet, `gesund` und `/holen` antworten. `docker compose` selbst lief noch nicht.
+
+Volles Ziel nachstellen: `WYRMDROP_VOLL=/kleiner/ordner cargo test -p wyrmdrop-client a_full_disk -- --ignored`
+
+Messung mit 10 GiB, Vermittler und beide Geräte in einem Prozess:
 
 ```sh
-WYRMDROP_GB=2 WYRMDROP_ORDNER=/pfad cargo test --release -p wyrmdrop-client measured -- --ignored --nocapture
+WYRMDROP_GB=10 WYRMDROP_ORDNER=/pfad cargo test --release -p wyrmdrop-client measured -- --ignored --nocapture
 ```
 
 | Weg | Tempo | zusätzlicher Speicher |
 | --- | --- | --- |
-| direkt | 124 MB/s | 55 MB |
-| über den Vermittler | 195 MB/s | 3 MB |
+| direkt | 151 MB/s | 128 MB |
+| über den Vermittler | 384 MB/s | 4 MB |
+
+Die Speicherzahl umfasst beide Geräte und den Vermittler. Der direkte Weg ist hier langsamer, vermutlich wegen der zweiten Verschlüsselung durch QUIC. Die Ursache ist nicht gemessen.
 
 ## Offen
 
-- App, LAN-Suche, Bandbreitenlimit, Compose, Prüfung auf Windows und macOS
-- 10.000 kleine Dateien, volles Ziel, 10 GiB, 2 % Paketverlust, hart beendete Prozesse
-- Direkter Weg durch echte Router
+- Prüfung auf Windows und macOS (Ablauf liegt bereit, läuft erst mit dem Spiegel auf GitHub)
+- Direkter Weg durch echte Router, WLAN-Wechsel an echten Geräten
+- Ziehen und Ablegen sowie die Auswahlfenster des Systems wurden nicht von Hand geprüft
+- Suche im lokalen Netz, Pakete, unabhängige Sicherheitsprüfung

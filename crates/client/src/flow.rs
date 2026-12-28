@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{Receiver, Sender};
 use wyrmdrop_core::files::{Entry, Selection, unchanged};
 use wyrmdrop_core::store::{BLOCK, Store};
@@ -20,6 +21,24 @@ struct State {
     written: u64,
     paused: bool,
     stop: bool,
+    /// Bytes in a second. 0 is as fast as it goes.
+    limit: u64,
+    /// When the next piece may go.
+    due: Option<Instant>,
+}
+impl State {
+    /// How long this piece has to wait.
+    fn turn(&mut self, bytes: usize) -> Duration {
+        if self.limit == 0 {
+            self.due = None;
+            return Duration::ZERO;
+        }
+        let now = Instant::now();
+        let from = self.due.map_or(now, |d| d.max(now));
+        let took = Duration::from_secs_f64(bytes as f64 / self.limit as f64);
+        self.due = Some(from + took);
+        from - now
+    }
 }
 #[derive(Default)]
 pub struct Flow {
@@ -39,6 +58,9 @@ impl Flow {
     }
     pub fn pause(&self, on: bool) {
         self.with(|s| s.paused = on)
+    }
+    pub fn limit(&self, bytes: u64) {
+        self.with(|s| s.limit = bytes)
     }
     fn wait(&self, ready: impl Fn(&State) -> bool) -> Option<std::sync::MutexGuard<'_, State>> {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,7 +132,9 @@ fn one(p: &Path, e: &Entry, job: &Wanted, flow: &Flow, to: &Sender<Vec<u8>>) -> 
                     return Read1::Over;
                 };
                 s.sent += c.len() as u64;
+                let turn = s.turn(c.len());
                 drop(s);
+                std::thread::sleep(turn);
                 let frame = piece(job.file, at + (i * PIECE) as u64, c);
                 if to.blocking_send(frame).is_err() {
                     return Read1::Over;

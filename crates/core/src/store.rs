@@ -52,7 +52,7 @@ impl Store {
         m.check()?;
         let dir =
             Dir::open_ambient_dir(path, ambient_authority()).context("Ordner nicht lesbar")?;
-        let parts = format!(".wyrmdrop-{}", m.id());
+        let parts = folder(&m);
         dir.create_dir_all(&parts).context(WRITE)?;
         let places = places(&m);
         let mut s = Self {
@@ -292,6 +292,18 @@ impl Store {
 }
 const WRITE: &str = "Schreiben nicht möglich";
 const ODD: &str = "Unerwartete Daten";
+fn folder(m: &Manifest) -> String {
+    format!(".wyrmdrop-{}", m.id())
+}
+/// Whether an earlier try has left something to go on with.
+pub fn begun(path: &Path, m: &Manifest) -> bool {
+    path.join(folder(m)).is_dir()
+}
+/// Files that arrived whole stay.
+pub fn discard(path: &Path, m: &Manifest) -> Result<()> {
+    let dir = Dir::open_ambient_dir(path, ambient_authority()).context("Ordner nicht lesbar")?;
+    dir.remove_dir_all(folder(m)).context(WRITE)
+}
 /// Tells the system that the file comes from somebody else, so that it asks
 /// before running it.
 fn foreign(_path: &Path) {
@@ -431,6 +443,21 @@ mod tests {
         assert!(s.finish(0, &sum(b"")).unwrap() && d.path().join("leer").exists());
     }
     #[cfg(unix)]
+    #[test]
+    fn what_was_begun_can_be_thrown_away() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("meins"), "bleibt").unwrap();
+        let m = one("a", 9);
+        assert!(!begun(d.path(), &m) && discard(d.path(), &m).is_err());
+        let mut s = Store::open(d.path(), m.clone(), Existing::KeepBoth, &[]).unwrap();
+        s.wanted().unwrap();
+        s.write(0, 0, b"vier").unwrap();
+        drop(s);
+        assert!(begun(d.path(), &m));
+        discard(d.path(), &m).unwrap();
+        assert!(!begun(d.path(), &m));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
     #[test]
     fn links_lead_nowhere() {
         let (d, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
