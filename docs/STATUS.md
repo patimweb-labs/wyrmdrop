@@ -1,0 +1,46 @@
+# Stand
+
+Stand 28.12.2026, Version 0.1.0. Kern, Vermittler und Übertragung laufen auf Linux. Die App fehlt noch. Kein Release, nicht unabhängig geprüft.
+
+## Abweichungen vom Plan
+
+| Plan | Umsetzung | Grund |
+| --- | --- | --- |
+| WebRTC-Datenkanal, coturn mit eigenem Portbereich | QUIC auf dem direkten Weg, sonst über die WebSocket-Verbindung des Vermittlers | TCP 443 genügt, ein UDP-Port ist freiwillig |
+| Fingerprints über einen anderen Weg vergleichen | Der Code selbst prüft die Gegenstelle: vier Ziffern findet der Vermittler, acht bleiben bei den Geräten und gehen in SPAKE2 | Wer dazwischen sitzt, auch der Vermittler, hat genau einen Versuch unter 100 Millionen, und er fällt auf |
+
+Danach schützt Noise (NNpsk0, ChaCha20-Poly1305) jede Verbindung mit frischen Schlüsseln, auf beiden Wegen gleich. **Risiko:** Die Bibliothek `spake2` ist nach eigener Angabe nicht unabhängig geprüft. Das gehört vor eine öffentliche Freigabe.
+
+## Geprüft
+
+`cargo test --workspace`, Vermittler und beide Geräte auf einem Rechner, erfundene Daten.
+
+| Etappe | Prüfung | Ergebnis |
+| --- | --- | --- |
+| D0 | Direkt und über den Vermittler | bestanden |
+| D0 | Falscher Code | beide Seiten enden, kein Dateiname geht hinaus, der Code ist verbraucht |
+| D1 | Vier Geräte mit demselben Code | genau eines kommt durch |
+| D1 | Prüfsummen der angekommenen Dateien, unabhängig nachgerechnet | gleich |
+| D1 | Abbruch | keine scheinbar fertige Datei |
+| D2 | Umlaute, leere Dateien und Ordner, gefährliche Namen, Links im Zielordner, 20.000 zufällige Listen | nichts außerhalb des Zielordners |
+| D3 | Leitung getrennt, dann beide Seiten neu mit neuem Code | geht weiter, von 40 MB kamen nach dem Neustart noch 25 MB |
+| D3 | Beschädigter Abschnitt auf der Platte | wird neu geholt |
+| D3 | Quelle ändert sich vor dem Senden | Datei bleibt aus, der Rest kommt an |
+| D4 | Pause und Ende von beiden Seiten | bestanden, Ende unter 4 s |
+
+Messung mit 2 GiB, Vermittler und beide Geräte in einem Prozess:
+
+```sh
+WYRMDROP_GB=2 WYRMDROP_ORDNER=/pfad cargo test --release -p wyrmdrop-client measured -- --ignored --nocapture
+```
+
+| Weg | Tempo | zusätzlicher Speicher |
+| --- | --- | --- |
+| direkt | 124 MB/s | 55 MB |
+| über den Vermittler | 195 MB/s | 3 MB |
+
+## Offen
+
+- App, LAN-Suche, Bandbreitenlimit, Compose, Prüfung auf Windows und macOS
+- 10.000 kleine Dateien, volles Ziel, 10 GiB, 2 % Paketverlust, hart beendete Prozesse
+- Direkter Weg durch echte Router
