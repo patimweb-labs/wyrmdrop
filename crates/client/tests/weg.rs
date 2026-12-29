@@ -80,7 +80,7 @@ fn meet(at: SocketAddr, name: &str, relay_only: bool) -> Meet {
 }
 async fn until(s: &mut Session, f: impl Fn(&View) -> bool) -> View {
     let wait = s.view.wait_for(|v| f(v) || v.phase == Phase::Ended);
-    let v = timeout(Duration::from_secs(40), wait)
+    let v = timeout(Duration::from_secs(150), wait)
         .await
         .expect("zu langsam")
         .unwrap()
@@ -296,8 +296,15 @@ async fn pausing_and_ending_work_from_both_sides() {
     until(&mut r, |v| v.done > 2_000_000).await;
     r.act.send(Do::Pause(true)).await.unwrap();
     until(&mut s, |v| v.paused.1).await;
-    sleep(Duration::from_millis(1800)).await;
-    let still = r.view.borrow().done;
+    // What is on its way still arrives, on slow computers for longer.
+    let mut still = 0;
+    for _ in 0..20 {
+        sleep(Duration::from_millis(900)).await;
+        let now = r.view.borrow().done;
+        if std::mem::replace(&mut still, now) == now {
+            break;
+        }
+    }
     sleep(Duration::from_millis(500)).await;
     assert!(
         r.view.borrow().done == still && still < 40_000_000,

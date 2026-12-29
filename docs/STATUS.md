@@ -7,6 +7,7 @@ Stand 29.12.2026, Version 0.2.0. App, Vermittler und Übertragung laufen auf Lin
 - **Hybrider Schlüsseltausch:** Mit den beiden SPAKE2-Nachrichten reist ein ML-KEM-768-Tausch (aws-lc-rs). Der gemeinsame Schlüssel ist HMAC-SHA256 über beide Geheimnisse und beide vollständigen Nachrichten, daraus entstehen alle Verbindungen, direkt und über den Vermittler. Der Code entscheidet weiterhin, wer teilnehmen darf. ML-KEM schützt den Inhalt, falls SPAKE2 und X25519 später fallen. 0.1.0 und 0.2.0 verstehen sich nicht.
 - **Pakete und Updates:** Setup, DMG, DEB und RPM, signierte Updateliste, signierte Prüfsummen, Herkunftsnachweis von GitHub.
 - Geprüft auf Linux mit `cargo test --workspace --locked`: 43 bestanden, die beiden Tests für volles Zielmedium und Durchsatz liefen nicht.
+- Bis 0.1.0 ließen sich die Tests unter Windows nicht übersetzen, weil `#[cfg(unix)]` am falschen Test stand. Jetzt laufen sie dort bei jedem Release mit, auch der Schutz vor Verknüpfungen aus dem Zielordner hinaus.
 
 ## Abweichungen vom Plan
 

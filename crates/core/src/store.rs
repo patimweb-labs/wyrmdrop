@@ -531,7 +531,6 @@ mod tests {
         let mut s = Store::open(d.path(), one("leer", 0), Existing::KeepBoth, &[]).unwrap();
         assert!(s.finish(0, &sum(b"")).unwrap() && d.path().join("leer").exists());
     }
-    #[cfg(unix)]
     #[test]
     fn what_was_begun_can_be_thrown_away() {
         let d = tempfile::tempdir().unwrap();
@@ -549,16 +548,25 @@ mod tests {
     }
     #[test]
     fn links_lead_nowhere() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as symlink;
         let (d, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        std::os::unix::fs::symlink(out.path(), d.path().join("a")).unwrap();
+        if let Err(e) = symlink(out.path(), d.path().join("a")) {
+            // Windows only lets administrators and developers do that.
+            if cfg!(windows) {
+                return;
+            }
+            panic!("{e}");
+        }
         let mut s = Store::open(d.path(), one("a/x", 3), Existing::Replace, &[]).unwrap();
         s.write(0, 0, b"new").unwrap();
         assert!(s.finish(0, &sum(b"new")).is_err());
         assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
         // Links as the part folder itself.
         let m = one("y", 3);
-        std::os::unix::fs::symlink(out.path(), d.path().join(format!(".wyrmdrop-{}", m.id())))
-            .unwrap();
+        symlink(out.path(), d.path().join(format!(".wyrmdrop-{}", m.id()))).unwrap();
         let s = Store::open(d.path(), m, Existing::Replace, &[]);
         assert!(s.is_err() || s.unwrap().write(0, 0, b"new").is_err());
         assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
