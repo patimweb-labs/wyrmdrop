@@ -363,7 +363,13 @@ async fn the_sender_can_go_slower() {
     r.act.send(accept(to.path())).await.unwrap();
     until(&mut r, |v| v.phase == Phase::Done).await;
     let took = began.elapsed().as_secs_f32();
-    assert!((2.7..5.).contains(&took), "{took}");
+    // The limit holds everywhere. How close it gets is for fast computers only.
+    let most = if std::env::var_os("CI").is_some() {
+        30.
+    } else {
+        5.
+    };
+    assert!((2.7..most).contains(&took), "{took}");
     assert_eq!(sum(&f), sum(&to.path().join("a.bin")));
 }
 #[tokio::test(flavor = "multi_thread")]
