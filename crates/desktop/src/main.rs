@@ -9,6 +9,7 @@ mod shell;
 mod stats;
 #[allow(dead_code)]
 mod theme;
+mod update;
 #[allow(dead_code)]
 mod widgets;
 mod window;
@@ -88,6 +89,8 @@ struct Profile {
     tray: bool,
     /// It was said once where the app has gone.
     tray_known: bool,
+    /// Look for new versions.
+    updates: bool,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -103,6 +106,7 @@ impl Default for Profile {
             language: String::new(),
             tray: true,
             tray_known: false,
+            updates: true,
         }
     }
 }
@@ -260,6 +264,7 @@ struct App {
     profile: Profile,
     settings: bool,
     note: Option<(String, Instant)>,
+    news: update::News,
     runtime: tokio::runtime::Runtime,
     waker: Waker,
     page: Page,
@@ -298,6 +303,7 @@ impl App {
             profile,
             settings: false,
             note: None,
+            news: update::News::new(),
             runtime: tokio::runtime::Runtime::new()?,
             waker: Default::default(),
             page: Page::Start,
@@ -426,6 +432,7 @@ impl App {
         if self.settings {
             self.settings_dialog(ui.ctx())
         }
+        self.updates(ui.ctx());
         self.toast(ui);
         let ctx = ui.ctx().clone();
         self.pointers.apply(&ctx);
@@ -1359,8 +1366,7 @@ impl App {
                     ui.add_space(4.);
                     self.life_settings(ui);
                     ui.add_space(6.);
-                    let version = env!("CARGO_PKG_VERSION");
-                    hint(ui, &format!("WyrmDrop {version} · GPL-3.0"));
+                    self.update_settings(ui);
                 });
         });
         if before != serde_json::to_string(&self.profile).unwrap_or_default() {

@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 use wyrmdrop_core::code::Code;
 use wyrmdrop_core::files::{Manifest, Selection};
-use wyrmdrop_core::secure::{Meeting, Role, Root};
+use wyrmdrop_core::secure::{Meeting, Role, Root, answer};
 use wyrmdrop_core::store::{Existing, Store};
 use wyrmdrop_core::wire::{Inner, ToDevice, ToServer};
 
@@ -332,9 +332,15 @@ impl Ctx {
                 self.show
                     .send_modify(|v| (v.phase, v.code) = (Phase::Meeting, None));
                 let code = self.code.take().context(LEFT)?;
-                let (meeting, mine) = Meeting::start(&code, me);
-                line!(relay.say(mine).await);
-                meeting.finish(&line!(relay.hear().await))?
+                if me == Role::Sender {
+                    let (meeting, hello) = Meeting::start(&code)?;
+                    line!(relay.say(hello).await);
+                    meeting.finish(&line!(relay.hear().await))?
+                } else {
+                    let (root, reply) = answer(&code, &line!(relay.hear().await))?;
+                    line!(relay.say(reply).await);
+                    root
+                }
             }
         };
         let over = Safe::start(relay, &root, me, &format!("relay {round}")).await;

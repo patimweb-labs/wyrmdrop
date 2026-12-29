@@ -117,6 +117,7 @@ mod tests {
         let sources = [
             include_str!("main.rs"),
             include_str!("life.rs"),
+            include_str!("update.rs"),
             include_str!("stats.rs"),
             include_str!("widgets.rs"),
             include_str!("theme.rs"),

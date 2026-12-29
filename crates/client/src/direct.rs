@@ -182,7 +182,7 @@ fn endpoint(s: UdpSocket, me: Role) -> Result<Endpoint> {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Any))
             .with_no_client_auth();
-        c.alpn_protocols = vec![b"wyrmdrop/0".to_vec()];
+        c.alpn_protocols = vec![b"wyrmdrop/1".to_vec()];
         let c = quinn::crypto::rustls::QuicClientConfig::try_from(c)?;
         let mut c = quinn::ClientConfig::new(Arc::new(c));
         c.transport_config(transport());
@@ -195,7 +195,7 @@ fn endpoint(s: UdpSocket, me: Role) -> Result<Endpoint> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![cert.cert.der().clone()], key.into())?;
-    c.alpn_protocols = vec![b"wyrmdrop/0".to_vec()];
+    c.alpn_protocols = vec![b"wyrmdrop/1".to_vec()];
     let c = quinn::crypto::rustls::QuicServerConfig::try_from(c)?;
     let mut c = quinn::ServerConfig::with_crypto(Arc::new(c));
     c.transport_config(transport());

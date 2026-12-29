@@ -1,6 +1,12 @@
 # Stand
 
-Stand 28.12.2026, Version 0.1.0. App, Vermittler und Übertragung laufen auf Linux. Kein Release, nicht unabhängig geprüft.
+Stand 29.12.2026, Version 0.2.0. App, Vermittler und Übertragung laufen auf Linux. Das erste Release dient dem Ausprobieren, nicht unabhängig geprüft.
+
+## Sicherheit in 0.2.0
+
+- **Hybrider Schlüsseltausch:** Mit den beiden SPAKE2-Nachrichten reist ein ML-KEM-768-Tausch (aws-lc-rs). Der gemeinsame Schlüssel ist HMAC-SHA256 über beide Geheimnisse und beide vollständigen Nachrichten, daraus entstehen alle Verbindungen, direkt und über den Vermittler. Der Code entscheidet weiterhin, wer teilnehmen darf. ML-KEM schützt den Inhalt, falls SPAKE2 und X25519 später fallen. 0.1.0 und 0.2.0 verstehen sich nicht.
+- **Pakete und Updates:** Setup, DMG, DEB und RPM, signierte Updateliste, signierte Prüfsummen, Herkunftsnachweis von GitHub.
+- Geprüft auf Linux mit `cargo test --workspace --locked`: 43 bestanden, die beiden Tests für volles Zielmedium und Durchsatz liefen nicht.
 
 ## Abweichungen vom Plan
 
@@ -9,7 +15,7 @@ Stand 28.12.2026, Version 0.1.0. App, Vermittler und Übertragung laufen auf Lin
 | WebRTC-Datenkanal, coturn mit eigenem Portbereich | QUIC auf dem direkten Weg, sonst über die WebSocket-Verbindung des Vermittlers | TCP 443 genügt, ein UDP-Port ist freiwillig |
 | Fingerprints über einen anderen Weg vergleichen | Der Code selbst prüft die Gegenstelle: vier Ziffern findet der Vermittler, acht bleiben bei den Geräten und gehen in SPAKE2 | Wer dazwischen sitzt, auch der Vermittler, hat genau einen Versuch unter 100 Millionen, und er fällt auf |
 
-Danach schützt Noise (NNpsk0, ChaCha20-Poly1305) jede Verbindung mit frischen Schlüsseln, auf beiden Wegen gleich. **Risiko:** Die Bibliothek `spake2` ist nach eigener Angabe nicht unabhängig geprüft. Das gehört vor eine öffentliche Freigabe.
+Danach schützt Noise (NNpsk0, ChaCha20-Poly1305) jede Verbindung mit frischen Schlüsseln, auf beiden Wegen gleich. **Risiko:** Die Bibliothek `spake2` ist nach eigener Angabe nicht unabhängig geprüft. An ihr hängt, dass nur der richtige Partner hereinkommt; ML-KEM ersetzt das nicht. Bis zu einer Prüfung bleibt es bei „zum Ausprobieren“.
 
 ## Geprüft
 
@@ -65,4 +71,4 @@ Die Speicherzahl umfasst beide Geräte und den Vermittler. Der direkte Weg ist h
 - Prüfung auf Windows und macOS (Ablauf liegt bereit, läuft erst mit dem Spiegel auf GitHub)
 - Direkter Weg durch echte Router, WLAN-Wechsel an echten Geräten
 - Ziehen und Ablegen sowie die Auswahlfenster des Systems wurden nicht von Hand geprüft
-- Suche im lokalen Netz, Pakete, unabhängige Sicherheitsprüfung
+- Suche im lokalen Netz, unabhängige Sicherheitsprüfung

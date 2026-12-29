@@ -3,13 +3,14 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 cap-std = "4"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

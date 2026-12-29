@@ -1,10 +1,11 @@
 //! From the code to an encrypted channel. SPAKE2 turns the few digits into a
 //! strong key: whoever sits in between, even the server, can guess once and is
-//! noticed. Noise (NNpsk0) then protects every connection with fresh keys.
+//! noticed. ML-KEM adds a secret that no quantum computer finds later. Noise (NNpsk0) then protects every connection with fresh keys.
 use crate::code::Code;
 use anyhow::{Result, ensure};
+use aws_lc_rs::kem::{DecapsulationKey, EncapsulationKey, ML_KEM_768};
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use snow::{HandshakeState, StatelessTransportState};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::sync::Arc;
@@ -19,28 +20,64 @@ pub enum Role {
     Sender,
     Receiver,
 }
-/// One try with a code. It is used up by `finish`, so nobody gets a second one.
-pub struct Meeting(Spake2<Ed25519Group>);
 /// Known to both devices only. New connections of the same transfer start here.
 #[derive(Clone)]
 pub struct Root([u8; 32]);
+/// Length of a message of SPAKE2.
+const WORD: usize = 33;
+fn spake(code: &Code, me: Role) -> (Spake2<Ed25519Group>, Vec<u8>) {
+    let word = Password::new(code.password());
+    let a = Identity::new(b"wyrmdrop/1 sender");
+    let b = Identity::new(b"wyrmdrop/1 receiver");
+    match me {
+        Role::Sender => Spake2::<Ed25519Group>::start_a(&word, &a, &b),
+        Role::Receiver => Spake2::<Ed25519Group>::start_b(&word, &a, &b),
+    }
+}
+/// The digits decide who may take part, ML-KEM keeps out whoever records all of
+/// it today and owns a quantum computer one day. Each protects without the other.
+fn root(word: &[u8], kem: &[u8], hello: &[u8], reply: &[u8]) -> Root {
+    let mut m = Hmac::<Sha256>::new_from_slice(word).expect("any length");
+    m.update(b"wyrmdrop/1 root");
+    m.update(kem);
+    m.update(&Sha256::digest(hello));
+    m.update(&Sha256::digest(reply));
+    Root(m.finalize().into_bytes().into())
+}
+/// One try of the sender. It is used up by `finish`, so nobody gets a second one.
+pub struct Meeting {
+    word: Spake2<Ed25519Group>,
+    key: DecapsulationKey,
+    hello: Vec<u8>,
+}
 impl Meeting {
-    pub fn start(code: &Code, me: Role) -> (Self, Vec<u8>) {
-        let word = Password::new(code.password());
-        let a = Identity::new(b"wyrmdrop/0 sender");
-        let b = Identity::new(b"wyrmdrop/0 receiver");
-        let (state, message) = match me {
-            Role::Sender => Spake2::<Ed25519Group>::start_a(&word, &a, &b),
-            Role::Receiver => Spake2::<Ed25519Group>::start_b(&word, &a, &b),
+    pub fn start(code: &Code) -> Result<(Self, Vec<u8>)> {
+        let (word, mut hello) = spake(code, Role::Sender);
+        let key = DecapsulationKey::generate(&ML_KEM_768)?;
+        hello.extend(key.encapsulation_key()?.key_bytes()?.as_ref());
+        let me = Self {
+            word,
+            key,
+            hello: hello.clone(),
         };
-        (Self(state), message)
+        Ok((me, hello))
     }
-    pub fn finish(self, theirs: &[u8]) -> Result<Root> {
-        let key = self.0.finish(theirs).map_err(|_| wrong())?;
-        let mut m = Hmac::<Sha256>::new_from_slice(&key).expect("any length");
-        m.update(b"wyrmdrop/0 root");
-        Ok(Root(m.finalize().into_bytes().into()))
+    pub fn finish(self, reply: &[u8]) -> Result<Root> {
+        let (theirs, locked) = reply.split_at_checked(WORD).ok_or_else(wrong)?;
+        let word = self.word.finish(theirs).map_err(|_| wrong())?;
+        let kem = self.key.decapsulate(locked.into()).map_err(|_| wrong())?;
+        Ok(root(&word, kem.as_ref(), &self.hello, reply))
     }
+}
+/// The one try of the receiver, with the message for the sender.
+pub fn answer(code: &Code, hello: &[u8]) -> Result<(Root, Vec<u8>)> {
+    let (theirs, key) = hello.split_at_checked(WORD).ok_or_else(wrong)?;
+    let (word, mut reply) = spake(code, Role::Receiver);
+    let word = word.finish(theirs).map_err(|_| wrong())?;
+    let key = EncapsulationKey::new(&ML_KEM_768, key).map_err(|_| wrong())?;
+    let (locked, kem) = key.encapsulate().map_err(|_| wrong())?;
+    reply.extend(locked.as_ref());
+    Ok((root(&word, kem.as_ref(), hello, &reply), reply))
 }
 pub const WRONG: &str = "Der Code stimmt nicht";
 fn wrong() -> anyhow::Error {
@@ -51,7 +88,7 @@ pub struct Greeting(HandshakeState);
 impl Greeting {
     /// `way` tells connections apart, so nothing fits into another one.
     pub fn new(root: &Root, me: Role, way: &[u8]) -> Result<Self> {
-        let prologue = [b"wyrmdrop/0 ".as_slice(), way].concat();
+        let prologue = [b"wyrmdrop/1 ".as_slice(), way].concat();
         let b = snow::Builder::new(NOISE.parse()?)
             .prologue(&prologue)?
             .psk(0, &root.0)?;
@@ -117,9 +154,9 @@ mod tests {
     use super::*;
     use Role::*;
     fn meet(a: &Code, b: &Code) -> (Root, Root) {
-        let (x, mx) = Meeting::start(a, Sender);
-        let (y, my) = Meeting::start(b, Receiver);
-        (x.finish(&my).unwrap(), y.finish(&mx).unwrap())
+        let (x, hello) = Meeting::start(a).unwrap();
+        let (y, reply) = answer(b, &hello).unwrap();
+        (x.finish(&reply).unwrap(), y)
     }
     fn greet(a: &Root, b: &Root, ways: [&[u8]; 2]) -> Result<[(Seal, Unseal); 2]> {
         let mut a = Greeting::new(a, Sender, ways[0])?;
@@ -155,13 +192,39 @@ mod tests {
     #[test]
     fn somebody_in_between_has_only_one_guess() {
         let c = Code::new(1).unwrap();
-        let (x, mx) = Meeting::start(&c, Sender);
-        let (z, mz) = Meeting::start(&Code::new(1).unwrap(), Receiver);
-        let (a, b) = (x.finish(&mz).unwrap(), z.finish(&mx).unwrap());
+        let (x, hello) = Meeting::start(&c).unwrap();
+        let (b, reply) = answer(&Code::new(1).unwrap(), &hello).unwrap();
+        let a = x.finish(&reply).unwrap();
         assert!(greet(&a, &b, [b"x", b"x"]).is_err());
-        let (x, _) = Meeting::start(&c, Sender);
-        assert!(x.finish(&mx).is_err(), "reflected");
-        let (x, _) = Meeting::start(&c, Sender);
-        assert!(x.finish(b"").is_err());
+        let (x, hello) = Meeting::start(&c).unwrap();
+        assert!(x.finish(&hello).is_err(), "reflected");
+        for bad in [&b""[..], &hello[..WORD], &hello[..hello.len() - 1]] {
+            assert!(answer(&c, bad).is_err());
+            assert!(Meeting::start(&c).unwrap().0.finish(bad).is_err());
+        }
+    }
+    /// Whoever breaks SPAKE2 or knows the digits afterwards still lacks the
+    /// secret of ML-KEM, and a changed part of it is noticed.
+    #[test]
+    fn both_secrets_count() {
+        let same = |a: &Root, b: &Root| a.0 == b.0;
+        let r = root(b"word", b"kem", b"hello", b"reply");
+        assert!(same(&r, &root(b"word", b"kem", b"hello", b"reply")));
+        for o in [
+            root(b"other", b"kem", b"hello", b"reply"),
+            root(b"word", b"other", b"hello", b"reply"),
+            root(b"word", b"kem", b"other", b"reply"),
+            root(b"word", b"kem", b"hello", b"other"),
+        ] {
+            assert!(!same(&r, &o));
+        }
+        let c = Code::new(1).unwrap();
+        let (x, hello) = Meeting::start(&c).unwrap();
+        assert_eq!(hello.len(), WORD + 1184);
+        let (b, mut reply) = answer(&c, &hello).unwrap();
+        assert_eq!(reply.len(), WORD + 1088);
+        reply[WORD + 7] ^= 1;
+        let a = x.finish(&reply).unwrap();
+        assert!(!same(&a, &b) && greet(&a, &b, [b"x", b"x"]).is_err());
     }
 }

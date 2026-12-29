@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=WyrmDrop
+GenericName=File Transfer
+GenericName[de]=Dateiübergabe
+Comment=Give files from one device to another
+Comment[de]=Dateien von Gerät zu Gerät geben
+Exec=wyrmdrop %F
+Icon=wyrmdrop
+StartupWMClass=wyrmdrop
+Categories=Network;FileTransfer;
+Terminal=false
