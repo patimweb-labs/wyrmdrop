@@ -74,7 +74,8 @@ fn downloads() -> PathBuf {
 struct Profile {
     name: String,
     server: String,
-    /// The word of the server, for senders.
+    /// Session only. Never serialize a server password to the preferences.
+    #[serde(skip)]
     access: String,
     folder: Option<PathBuf>,
     relay_only: bool,
@@ -119,7 +120,6 @@ impl Profile {
         let _ = std::fs::remove_file(&tmp);
         let mut new = std::fs::OpenOptions::new();
         new.write(true).create_new(true);
-        // The word of the server is in there.
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
         let Ok(data) = serde_json::to_vec_pretty(self) else {
@@ -276,6 +276,8 @@ struct App {
     unwanted: BTreeSet<usize>,
     existing: Existing,
     accepted: bool,
+    confirm_replace: bool,
+    confirm_delete: bool,
 }
 impl App {
     fn new(shell: shell::Shell) -> anyhow::Result<Self> {
@@ -309,6 +311,8 @@ impl App {
             unwanted: BTreeSet::new(),
             existing: Existing::KeepBoth,
             accepted: false,
+            confirm_replace: false,
+            confirm_delete: false,
         })
     }
     fn say(&mut self, s: String) {
@@ -348,6 +352,9 @@ impl App {
         self.told = None;
         self.unwanted.clear();
         self.accepted = false;
+        self.existing = Existing::KeepBoth;
+        self.confirm_replace = false;
+        self.confirm_delete = false;
         self.code.clear();
     }
     /// Also without a window: questions and the end.
@@ -362,6 +369,7 @@ impl App {
                     }
                 }
                 Found::Folder(p) => {
+                    self.confirm_replace = false;
                     self.folder = p.clone();
                     self.profile.folder = Some(p);
                     self.profile.save();
@@ -372,8 +380,11 @@ impl App {
         let Some((sends, v)) = self.view() else {
             return;
         };
-        if v.phase == Phase::Moving {
-            self.stats.follow(v.done, Instant::now())
+        if v.phase == Phase::Moving
+            || (matches!(v.phase, Phase::Done | Phase::Ended) && self.told != Some(v.phase))
+        {
+            self.stats
+                .follow(v.done.saturating_sub(v.reused), Instant::now())
         }
         if self.told == Some(v.phase) {
             return;
@@ -391,6 +402,9 @@ impl App {
                 tf("{} möchte dir Dateien geben", &[&v.partner]),
                 String::new(),
             ),
+            Phase::Done if v.left_out > 0 => {
+                notify(t("Übertragung unvollständig").into(), String::new())
+            }
             Phase::Done => notify(t("Übertragung fertig").into(), String::new()),
             Phase::Ended if v.end != "Beendet" => {
                 notify(t("Übertragung beendet").into(), server_text(&v.end))
@@ -590,24 +604,30 @@ impl App {
     fn start(&mut self, ui: &mut Ui, width: f32) {
         ui.label(title("Was möchtest du tun?", 26.));
         ui.add_space(12.);
-        hint(
-            ui,
-            "Du wählst Dateien oder Ordner und nennst der anderen Person einen Code.",
-        );
-        let b = btn(icons::SEND_HORIZONTAL, "Senden", Tone::Primary).width(width);
-        if ui.add(b).clicked() {
-            self.page = Page::Send
+        for (page, icon, label, info, tone) in [
+            (
+                Page::Send,
+                icons::SEND_HORIZONTAL,
+                "Senden",
+                "Du wählst Dateien oder Ordner und nennst der anderen Person einen Code.",
+                Tone::Primary,
+            ),
+            (
+                Page::Receive,
+                icons::DOWNLOAD,
+                "Empfangen",
+                "Jemand hat dir einen Code genannt oder einen Link geschickt.",
+                Tone::On,
+            ),
+        ] {
+            Self::card(ui, |ui, w| {
+                hint(ui, info);
+                ui.add_space(6.);
+                if ui.add(btn(icon, label, tone).width(w)).clicked() {
+                    self.page = page;
+                }
+            });
         }
-        ui.add_space(16.);
-        hint(
-            ui,
-            "Jemand hat dir einen Code genannt oder einen Link geschickt.",
-        );
-        let b = btn(icons::DOWNLOAD, "Empfangen", Tone::On).width(width);
-        if ui.add(b).clicked() {
-            self.page = Page::Receive
-        }
-        ui.add_space(16.);
         let more = btn(icons::SETTINGS_2, "Einstellungen", Tone::Ghost).width(width);
         if ui.add(more).clicked() {
             self.at_login = shell::login::on(life::PROGRAM);
@@ -749,6 +769,10 @@ impl App {
             "Kennwort des Servers",
             width,
             true,
+        );
+        hint(
+            ui,
+            "Das Kennwort bleibt nur bis zum Beenden der App gespeichert.",
         );
         ui.add_space(8.);
         let p = &self.profile;
@@ -938,7 +962,33 @@ impl App {
         ui.add_space(4.);
         Self::person(ui, &v);
         ui.add_space(4.);
+        if self.accepted {
+            ui.horizontal(|ui| {
+                ui.add(Spinner::new().color(look().mint));
+                ui.label(t("Dateien werden geprüft"));
+            });
+            self.cancel(ui, width);
+            return;
+        }
         let all = tops(&v.manifest);
+        if all.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(self.unwanted.is_empty(), t("Alle auswählen"))
+                    .clicked()
+                {
+                    self.unwanted.clear();
+                    self.confirm_replace = false;
+                }
+                if ui
+                    .selectable_label(self.unwanted.len() == all.len(), t("Keine auswählen"))
+                    .clicked()
+                {
+                    self.unwanted = (0..all.len()).collect();
+                    self.confirm_replace = false;
+                }
+            });
+        }
         let wide = width - 30.;
         Frame::new()
             .fill(look().side)
@@ -963,6 +1013,7 @@ impl App {
                                         WidgetInfo::selected(Role::CheckBox, true, on, name)
                                     });
                                     if r.changed() {
+                                        self.confirm_replace = false;
                                         if on {
                                             self.unwanted.remove(&i);
                                         } else {
@@ -996,6 +1047,15 @@ impl App {
                 });
             });
         });
+        let resume = store::begun(&self.folder, &v.manifest);
+        if resume {
+            callout(
+                ui,
+                icons::INFO,
+                look().mint,
+                "Vorhandene Daten werden vor dem Fortsetzen geprüft.",
+            );
+        }
         let short = free.is_some_and(|f| f < need);
         if let Some(f) = free {
             let text = tf("{} frei", &[&stats::size(f as f64)]);
@@ -1010,11 +1070,30 @@ impl App {
         let now = kinds.iter().position(|k| *k == self.existing);
         let names = ["Beide behalten", "Überspringen", "Ersetzen"];
         if let Some(i) = segments(ui, &names, now) {
+            if self.existing != kinds[i] {
+                self.confirm_replace = false;
+            }
             self.existing = kinds[i]
         }
+        let replace = self.existing == Existing::Replace;
+        if replace {
+            ui.checkbox(
+                &mut self.confirm_replace,
+                t("Vorhandene Dateien überschreiben"),
+            );
+        }
         ui.add_space(8.);
-        let ready = !picked.is_empty() && !short && !self.accepted;
-        let b = btn(icons::DOWNLOAD, "Annehmen", Tone::Primary).width(width);
+        let space_ok = !short || resume || self.existing == Existing::Skip;
+        let ready = !picked.is_empty()
+            && space_ok
+            && self.finding.is_none()
+            && (!replace || self.confirm_replace);
+        let b = btn(
+            icons::DOWNLOAD,
+            if resume { "Fortsetzen" } else { "Annehmen" },
+            Tone::Primary,
+        )
+        .width(width);
         if ui.add_enabled(ready, b).clicked() {
             self.accepted = true;
             let skip = self.unwanted.iter().filter_map(|i| all.get(*i));
@@ -1032,14 +1111,17 @@ impl App {
     }
     fn over(&mut self, ui: &mut Ui, sends: bool, v: View, width: f32) {
         let fine = v.phase == Phase::Done;
+        let complete = fine && v.left_out == 0;
         ui.horizontal(|ui| {
-            let (icon, color) = if fine {
+            let (icon, color) = if complete {
                 (icons::CHECK, look().mint)
             } else {
                 (icons::CIRCLE_ALERT, look().gold)
             };
             icon_label(ui, icon, 26., color);
-            let text = if fine {
+            let text = if fine && !complete {
+                "Übertragung unvollständig"
+            } else if fine {
                 "Übertragung fertig"
             } else {
                 "Übertragung beendet"
@@ -1058,29 +1140,30 @@ impl App {
                 "Einige Dateien haben sich während der Übertragung geändert und fehlen.",
             );
         }
-        if v.saved > 0 {
+        if fine || v.saved > 0 || v.done > 0 {
             ui.add_space(8.);
-            Self::card(ui, |ui, _| stats::summary(ui, &self.stats, &v));
+            Self::card(ui, |ui, _| stats::summary(ui, &self.stats, &v, sends));
         }
-        if fine && !sends {
+        if complete && !sends && v.saved > 0 {
             hint(
                 ui,
                 "Geprüft ist, dass alles unverändert ankam. Öffne nur, was du erwartest.",
             );
         }
         ui.add_space(8.);
-        if let Some(p) = &v.place {
+        if let Some(p) = v.place.as_ref().filter(|_| v.files > 0) {
             let b = btn(icons::FOLDER_OPEN, "Im Ordner zeigen", Tone::Primary).width(width);
             if ui.add(b).clicked() {
                 reveal(p)
             }
         }
-        if !fine && v.manifest.files() > v.saved && v.done > 0 {
+        if !fine && v.files > v.saved && v.done > 0 {
             hint(ui, "Biete dieselben Dateien noch einmal an und wähle denselben Ordner. Dann geht es dort weiter, wo es aufgehört hat.");
         }
         if !fine && !sends && store::begun(&self.folder, &v.manifest) {
+            ui.checkbox(&mut self.confirm_delete, t("Fortsetzen aufgeben"));
             let b = btn(icons::TRASH_2, "Angefangenes löschen", Tone::Off).width(width);
-            if ui.add(b).clicked() {
+            if ui.add_enabled(self.confirm_delete, b).clicked() {
                 match store::discard(&self.folder, &v.manifest) {
                     Ok(()) => self.say(t("Gelöscht").into()),
                     Err(e) => self.say(server_text(&e.to_string())),
@@ -1162,14 +1245,36 @@ impl App {
                     Self::person(ui, &v);
                 });
                 Self::card(ui, |ui, width| {
-                    let all = v.manifest.total();
+                    if let Some(entry) = v.current.and_then(|n| v.manifest.entries.get(n as usize))
+                    {
+                        let path = entry
+                            .path
+                            .iter()
+                            .map(|p| wyrmdrop_core::files::tame(p))
+                            .collect::<Vec<_>>()
+                            .join(" / ");
+                        ui.horizontal(|ui| {
+                            icon_label(ui, icons::FILE_TEXT, 17., look().mint);
+                            ui.add(Label::new(RichText::new(&path).font(bold(14.))).truncate())
+                                .on_hover_text(&path);
+                        });
+                    }
+                    let all = v.total;
                     let part = if all == 0 {
-                        0.
+                        v.saved as f64 / v.files.max(1) as f64
                     } else {
                         v.done as f64 / all as f64
                     };
-                    let percent = format!("{:.0} %", (part * 100.).floor());
-                    ui.label(RichText::new(&percent).font(bold(38.)).color(look().gold));
+                    let percent = if part >= 1. && v.saved < v.files && v.left_out == 0 {
+                        t("Dateien werden geprüft").to_owned()
+                    } else {
+                        format!("{:.0} %", (part * 100.).floor())
+                    };
+                    ui.label(
+                        RichText::new(&percent)
+                            .font(bold(if percent.ends_with('%') { 38. } else { 18. }))
+                            .color(look().gold),
+                    );
                     ui.add(
                         ProgressBar::new(part as f32)
                             .desired_width(width)
@@ -1288,4 +1393,13 @@ fn lists_show_what_lies_at_the_top() {
         .collect();
     assert_eq!(short, [("Fotos", true, 2, 11), ("b.txt", false, 1, 7)]);
     assert_eq!(all[0].entries, [0, 1, 3]);
+}
+
+#[test]
+fn no_password_in_preferences() {
+    let p = Profile {
+        access: "test-secret".into(),
+        ..Default::default()
+    };
+    assert!(!serde_json::to_string(&p).unwrap().contains("test-secret"));
 }

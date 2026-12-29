@@ -45,14 +45,43 @@ pub struct View {
     pub manifest: Arc<Manifest>,
     /// None while there is no connection.
     pub direct: Option<bool>,
+    /// Scope of this session. Unrequested files are not credited as transferred.
+    pub total: u64,
+    pub files: usize,
+    pub reused: u64,
+    pub current: Option<u32>,
     pub done: u64,
     pub saved: usize,
-    /// Changed while they were sent, or not wanted.
+    /// Source changed during the transfer.
     pub left_out: usize,
     pub paused: (bool, bool),
     /// Receiver only: what to show in the folder.
     pub place: Option<PathBuf>,
     pub end: String,
+}
+impl View {
+    fn moving(
+        &mut self,
+        excluded: (usize, u64),
+        present: u64,
+        pending: usize,
+        current: Option<u32>,
+    ) {
+        // Keep the original selection across automatic reconnects.
+        if self.phase != Phase::Moving {
+            self.total = self.manifest.total().saturating_sub(excluded.1);
+            self.files = self.manifest.files().saturating_sub(excluded.0);
+            self.reused = present.saturating_sub(excluded.1).min(self.total);
+        }
+        let missing = self.manifest.total().saturating_sub(present);
+        self.done = self.total.saturating_sub(missing);
+        self.saved = self.files.saturating_sub(pending + self.left_out);
+        self.current = current;
+        self.phase = Phase::Moving;
+    }
+    pub fn omitted(&self) -> usize {
+        self.manifest.files().saturating_sub(self.files)
+    }
 }
 pub enum Do {
     /// The sender knows this device.
@@ -124,6 +153,10 @@ fn start(meet: Meet, side: Side, first: ToServer, code: Option<Code>) -> Session
         partner: String::new(),
         manifest,
         direct: None,
+        total: 0,
+        files: 0,
+        reused: 0,
+        current: None,
         done: 0,
         saved: 0,
         left_out: 0,
@@ -401,6 +434,7 @@ impl Ctx {
         flow.limit(self.limit);
         let (mut started, mut known) = (false, false);
         let (mut base, mut open) = (0, HashMap::<u32, u8>::new());
+        let mut order = std::collections::VecDeque::new();
         loop {
             tokio::select! {
                 biased;
@@ -441,24 +475,31 @@ impl Ctx {
                         };
                         ensure!(wanted.iter().all(|w| size(w).is_some()), "Unerwartete Nachricht");
                         ensure!(wanted.len() <= sel.sources.len(), "Unerwartete Nachricht");
-                        base = there(&sel.manifest, &wanted);
+                        let present=there(&sel.manifest,&wanted)?;
                         open = wanted.iter().map(|w| (w.file, 0)).collect();
-                        let saved = sel.manifest.files() - open.len();
-                        self.show.send_modify(|v| (v.phase, v.done, v.saved) = (Phase::Moving, base, saved));
+                        ensure!(open.len()==wanted.len(),"Unerwartete Nachricht");
+                        order.extend(wanted.iter().map(|w|w.file));
+                        // The wire does not distinguish skipped from already complete.
+                        let excluded=(sel.manifest.files()-open.len(),sel.manifest.total()-wanted.iter().filter_map(size).sum::<u64>());
+                        self.show.send_modify(|v|{
+                            v.moving(excluded,present,open.len(),order.front().copied());
+                            base=v.done;
+                        });
                         flow.add(wanted);
                         let (sel, flow, to) = (sel.clone(), flow.clone(), safe.to.clone());
                         std::thread::spawn(move || pump(&sel, &flow, &to));
                     }
                     Event::Message(Inner::Written { bytes }) if started => {
                         flow.written(bytes);
-                        let all = sel.manifest.total();
-                        self.show.send_modify(|v| v.done = base.saturating_add(bytes).min(all));
+                        self.show.send_modify(|v| v.done = base.saturating_add(bytes).min(v.total));
                     }
                     Event::Message(Inner::Saved { file, fine }) if open.contains_key(&file) => {
                         let tries = open.remove(&file).unwrap_or(0);
+                        ensure!(order.pop_front()==Some(file),"Unerwartete Nachricht");
                         if fine {
-                            self.show.send_modify(|v| v.saved += 1)
+                            self.show.send_modify(|v| {v.saved += 1;v.current=order.front().copied();})
                         } else {
+                            order.push_back(file);
                             // The receiver has thrown it away and gets it once more.
                             ensure!(tries < 2, "Eine Datei kommt beschädigt an");
                             open.insert(file, tries + 1);
@@ -466,15 +507,15 @@ impl Ctx {
                         }
                     }
                     Event::Message(Inner::Changed { file }) if open.remove(&file).is_some() => {
-                        self.show.send_modify(|v| v.left_out += 1)
+                        ensure!(order.pop_front()==Some(file),"Unerwartete Nachricht");
+                        self.show.send_modify(|v| {v.left_out += 1;v.current=order.front().copied();})
                     }
                     Event::Message(Inner::Pause { on }) => {
                         self.show.send_modify(|v| v.paused.1 = on);
                         flow.pause(on || self.paused);
                     }
                     Event::Message(Inner::Finished {}) if started => {
-                        let all = sel.manifest.total();
-                        self.show.send_modify(|v| v.done = all);
+                        ensure!(open.is_empty(),"Unerwartete Nachricht");
                         line!(safe.say(&Inner::Finished {}).await);
                         return Ok(true);
                     }
@@ -487,27 +528,32 @@ impl Ctx {
     async fn take(&mut self, safe: &mut Safe) -> Result<bool> {
         let mut offered: Option<Manifest> = None;
         let mut disk: Option<(mpsc::Sender<Order>, mpsc::Receiver<Done>)> = None;
-        let (mut base, mut total, mut left) = (0, 0, 0usize);
+        let (mut base, mut left) = (0, 0usize);
+        let mut order = std::collections::VecDeque::new();
         loop {
             // Begins to write as soon as it is clear what and where.
             if let (Some(m), Side::Receiver(Some((id, store, _))), None) =
                 (&offered, &self.side, &disk)
             {
                 ensure!(m.id() == *id, "Die Auswahl hat sich geändert");
-                total = m.total();
+
                 let store = store.clone();
                 let work = {
                     let store = store.clone();
                     move || {
                         let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
                         let w = s.wanted()?;
-                        anyhow::Ok((s.there(&w), s.count(), s.complete(), w))
+                        anyhow::Ok((s.there(&w), s.skipped(), s.complete(), w))
                     }
                 };
-                let (there, saved, complete, wanted) = tokio::task::spawn_blocking(work).await??;
-                (base, left) = (there, wanted.len());
-                self.show
-                    .send_modify(|v| (v.phase, v.done, v.saved) = (Phase::Moving, base, saved));
+                let (there, skipped, complete, wanted) =
+                    tokio::task::spawn_blocking(work).await??;
+                left = wanted.len();
+                order.extend(wanted.iter().map(|w| w.file));
+                self.show.send_modify(|v| {
+                    v.moving(skipped, there, left, order.front().copied());
+                    base = v.done;
+                });
                 line!(safe.say(&Inner::Accept { wanted }).await);
                 if complete {
                     return self.finish(safe).await;
@@ -543,13 +589,13 @@ impl Ctx {
                 },
                 d = written => match d.context("Schreiben nicht möglich")? {
                     Done::Written(bytes) => {
-                        self.show.send_modify(|v| v.done = (base + bytes).min(total));
+                        self.show.send_modify(|v| v.done = base.saturating_add(bytes).min(v.total));
                         line!(safe.say(&Inner::Written { bytes }).await);
                     }
                     Done::Saved(file, fine) => {
-                        if fine {
-                            self.show.send_modify(|v| v.saved += 1);
-                        }
+                        ensure!(order.pop_front()==Some(file),"Unerwartete Nachricht");
+                        if !fine {order.push_back(file);}
+                        self.show.send_modify(|v| {v.saved += usize::from(fine);v.current=order.front().copied();});
                         line!(safe.say(&Inner::Saved { file, fine }).await);
                         left -= fine as usize;
                         if left == 0 {
@@ -558,7 +604,8 @@ impl Ctx {
                         }
                     }
                     Done::Left(file) => {
-                        self.show.send_modify(|v| v.left_out += 1);
+                        ensure!(order.pop_front()==Some(file),"Unerwartete Nachricht");
+                        self.show.send_modify(|v| {v.left_out += 1;v.current=order.front().copied();});
                         line!(safe.say(&Inner::Changed { file }).await);
                         left -= 1;
                         if left == 0 {
@@ -637,21 +684,26 @@ impl Ctx {
         Ok(true)
     }
 }
-fn there(m: &Manifest, wanted: &[wyrmdrop_core::wire::Wanted]) -> u64 {
+fn there(m: &Manifest, wanted: &[wyrmdrop_core::wire::Wanted]) -> Result<u64> {
     use wyrmdrop_core::store::{BLOCK, blocks};
-    let missing = wanted.iter().map(|w| {
-        let size = m.entries[w.file as usize].size.unwrap_or(0);
-        let inside = |b: &u32| *b < blocks(size);
-        let mut have = w.have.clone();
-        have.truncate(blocks(size) as usize);
-        let end = |b: u32| b.min(blocks(size));
-        let part = |b: u32| (size - b as u64 * BLOCK).min(BLOCK);
-        let there = have
-            .iter()
-            .flat_map(|h| h.0..end(h.1))
-            .filter(inside)
-            .map(part);
-        size.saturating_sub(there.sum::<u64>())
-    });
-    m.total().saturating_sub(missing.sum())
+    let mut missing = 0u64;
+    for w in wanted {
+        let size = m.entries[w.file as usize]
+            .size
+            .context("Unerwartete Nachricht")?;
+        let mut end = 0;
+        let mut available = 0;
+        for &(a, b) in &w.have {
+            ensure!(
+                a >= end && a < b && b <= blocks(size),
+                "Unerwartete Nachricht"
+            );
+            available += (b as u64 * BLOCK).min(size) - a as u64 * BLOCK;
+            end = b;
+        }
+        missing = missing
+            .checked_add(size - available)
+            .context("Unerwartete Nachricht")?;
+    }
+    Ok(m.total().saturating_sub(missing))
 }

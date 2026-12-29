@@ -76,14 +76,14 @@ impl Store {
                 s.saved[i] = Some(true)
             }
         }
-        // Whole files of an earlier try, if they still lie where they were put.
-        for i in 0..s.places.len() {
-            let Ok(at) = s.dir.read_to_string(s.part(i as u32, "fertig")) else {
-                continue;
-            };
-            let size = s.dir.symlink_metadata(&at).ok().filter(|m| m.is_file());
-            if s.saved[i].is_none() && size.map(|m| m.len()) == s.manifest.entries[i].size {
-                s.saved[i] = Some(true)
+        // A completed file may have been edited after a crash. A path and
+        // length alone are not proof that the original bytes survived.
+        for (i, e) in s.manifest.entries.iter().enumerate() {
+            if let Some(size) = e.size
+                && s.saved[i].is_none()
+                && s.verified(i, size)
+            {
+                s.saved[i] = Some(true);
             }
         }
         if existing == Existing::Skip {
@@ -95,6 +95,81 @@ impl Store {
             }
         }
         Ok(s)
+    }
+    fn verified(&self, i: usize, size: u64) -> bool {
+        let Ok(record) = self.dir.open(self.part(i as u32, "fertig")) else {
+            return false;
+        };
+        let mut bytes = Vec::new();
+        if record.take(32769).read_to_end(&mut bytes).is_err() || bytes.len() > 32768 {
+            return false;
+        }
+        // Old receipts without a checksum are deliberately not trusted.
+        let Ok((path, expected)) = serde_json::from_slice::<(String, String)>(&bytes) else {
+            return false;
+        };
+        let Some((_, folders)) = self.places[i].split_last() else {
+            return false;
+        };
+        if path.rsplit_once('/').map_or("", |p| p.0) != folders.join("/") {
+            return false;
+        }
+        if !self
+            .dir
+            .symlink_metadata(&path)
+            .is_ok_and(|m| m.is_file() && m.len() == size)
+        {
+            return false;
+        }
+        let Ok(mut f) = self.dir.open(&path) else {
+            return false;
+        };
+        let mut digest = Sha256::new();
+        std::io::copy(&mut f, &mut digest).is_ok_and(|n| n == size)
+            && hex::encode(digest.finalize()) == expected
+    }
+    /// Publish without overwriting a file created between selection and commit.
+    fn publish(
+        &self,
+        file: u32,
+        folders: &[String],
+        name: &str,
+        replace: bool,
+    ) -> std::io::Result<()> {
+        let from = self.dir.open_dir(&self.parts)?;
+        let to = if folders.is_empty() {
+            self.dir.try_clone()?
+        } else {
+            self.dir.open_dir(folders.join("/"))?
+        };
+        let part = format!("{file}.teil");
+        if replace {
+            return from.rename(part, &to, name);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use rustix::fs::{RenameFlags, renameat_with};
+            Ok(renameat_with(
+                &from,
+                part,
+                &to,
+                name,
+                RenameFlags::NOREPLACE,
+            )?)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            from.hard_link(&part, &to, name)?;
+            from.remove_file(part)
+        }
+    }
+    pub fn skipped(&self) -> (usize, u64) {
+        self.manifest
+            .entries
+            .iter()
+            .zip(&self.saved)
+            .filter_map(|(e, s)| if *s == Some(false) { e.size } else { None })
+            .fold((0, 0), |(n, b), size| (n + 1, b + size))
     }
     fn part(&self, file: u32, what: &str) -> String {
         format!("{}/{file}.{what}", self.parts)
@@ -226,7 +301,6 @@ impl Store {
         if !folders.is_empty() {
             self.dir.create_dir_all(folders.join("/")).context(WRITE)?;
         }
-        let part = self.part(file, "teil");
         let mut n = 1;
         loop {
             let name = if n == 1 {
@@ -234,19 +308,29 @@ impl Store {
             } else {
                 numbered(name, n)
             };
-            let to = [folders, &[name]].concat().join("/");
-            let there = self.dir.symlink_metadata(&to);
+            let to = [folders, std::slice::from_ref(&name)].concat().join("/");
             let replace = self.existing == Existing::Replace && n == 1;
-            // Replaces only files, never a folder.
-            if there.is_err() || replace && there.is_ok_and(|m| !m.is_dir()) {
-                self.dir.rename(&part, &self.dir, &to).context(WRITE)?;
-                foreign(&self.path.join(&to));
-                self.dir
-                    .write(self.part(file, "fertig"), &to)
-                    .context(WRITE)?;
-                break;
+            if replace && self.dir.symlink_metadata(&to).is_ok_and(|m| m.is_dir()) {
+                n += 1;
+                continue;
             }
-            n += 1;
+            match self.publish(file, folders, &name, replace) {
+                Ok(()) => {}
+                Err(e) if !replace && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if self.existing == Existing::Skip {
+                        return Err(e).context("Zieldatei wurde inzwischen angelegt.");
+                    }
+                    n += 1;
+                    continue;
+                }
+                Err(e) => return Err(e).context(WRITE),
+            }
+            foreign(&self.path.join(&to));
+            let record = serde_json::to_vec(&(&to, sha256))?;
+            self.dir
+                .write(self.part(file, "fertig"), record)
+                .context(WRITE)?;
+            break;
         }
         let _ = self.dir.remove_file(self.part(file, "summen"));
         self.saved[file as usize] = Some(true);
@@ -286,7 +370,12 @@ impl Store {
     }
     /// The part of the first files that is a single one, to show it.
     pub fn shown(&self) -> PathBuf {
-        let first = self.places.first().and_then(|p| p.first());
+        let first = self
+            .places
+            .iter()
+            .zip(&self.saved)
+            .find(|(_, s)| **s != Some(false))
+            .and_then(|(p, _)| p.first());
         first.map_or(self.path.clone(), |p| self.path.join(p))
     }
 }
@@ -473,5 +562,24 @@ mod tests {
         let s = Store::open(d.path(), m, Existing::Replace, &[]);
         assert!(s.is_err() || s.unwrap().write(0, 0, b"new").is_err());
         assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn review_changed_completed_file() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = one("first", 3);
+        m.entries.push(one("second", 10).entries.remove(0));
+        let mut s = Store::open(d.path(), m.clone(), Existing::KeepBoth, &[]).unwrap();
+        let w = s.wanted().unwrap();
+        send(&mut s, &w[0], b"abc");
+        assert!(s.finish(0, &sum(b"abc")).unwrap());
+        drop(s);
+        std::fs::write(d.path().join("first"), b"xyz").unwrap();
+        let mut s = Store::open(d.path(), m, Existing::KeepBoth, &[]).unwrap();
+        let requested = s.wanted().unwrap();
+        assert_eq!(
+            requested.len(),
+            2,
+            "changed first file should be requested again"
+        );
     }
 }

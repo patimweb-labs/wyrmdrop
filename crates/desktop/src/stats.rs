@@ -105,7 +105,7 @@ fn tile(ui: &mut Ui, width: f32, label: &str, value: String, under: String) {
     line(p, pos2(x, r.top() + 60.), w, &under, small(), look().dim);
 }
 pub fn tiles(ui: &mut Ui, s: &Stats, v: &View, width: f32) {
-    let all = v.manifest.total();
+    let all = v.total;
     let left = s
         .left(all.saturating_sub(v.done))
         .filter(|_| v.direct.is_some());
@@ -129,7 +129,7 @@ pub fn tiles(ui: &mut Ui, s: &Stats, v: &View, width: f32) {
         (
             "Dateien",
             v.saved.to_string(),
-            tf("von {}", &[&v.manifest.files().to_string()]),
+            tf("von {}", &[&v.files.to_string()]),
         ),
     ];
     let columns = if width < 520. { 2 } else { 4 };
@@ -242,15 +242,30 @@ fn row(ui: &mut Ui, name: &str, value: &str) {
         look().text,
     );
 }
-pub fn summary(ui: &mut Ui, s: &Stats, v: &View) {
+pub fn summary(ui: &mut Ui, s: &Stats, v: &View, sends: bool) {
     row(ui, "Dateien", &v.saved.to_string());
     if v.left_out > 0 {
         row(ui, "Ausgelassen", &v.left_out.to_string());
     }
-    row(ui, "Übertragen", &size(s.moved as f64));
+    if v.omitted() > 0 {
+        row(
+            ui,
+            if sends {
+                "Nicht angefordert"
+            } else {
+                "Übersprungen"
+            },
+            &v.omitted().to_string(),
+        );
+    }
+    if v.reused > 0 {
+        row(ui, "Bereits geprüft", &size(v.reused as f64));
+    }
+    let bytes = v.done.saturating_sub(v.reused);
+    row(ui, "Übertragen", &size(bytes as f64));
     if !s.lasted.is_zero() {
         row(ui, "Dauer", &clock(s.lasted));
-        let mean = s.moved as f32 / s.lasted.as_secs_f32();
+        let mean = bytes as f32 / s.lasted.as_secs_f32();
         row(ui, "Im Mittel", &speed(mean));
         row(ui, "Spitze", &speed(s.peak));
     }

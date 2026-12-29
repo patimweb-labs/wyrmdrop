@@ -461,3 +461,36 @@ async fn measured() {
         std::fs::remove_dir_all(&to).unwrap();
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_selected_content_counts_on_both_devices() {
+    let at = server(60).await;
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for (name, data) in [("local", "original"), ("skip", "unused"), ("new", "abc")] {
+        std::fs::write(from.path().join(name), data).unwrap();
+    }
+    std::fs::write(to.path().join("local"), "mine").unwrap();
+    let mut files = pick(&from.path().join("local"));
+    for name in ["skip", "new"] {
+        files.add(&from.path().join(name), true).unwrap();
+    }
+    let (mut s, mut r) = paired(meet(at, "Bragi", true), meet(at, "Mira", true), files).await;
+    r.act
+        .send(Do::Accept {
+            folder: to.path().into(),
+            existing: Existing::Skip,
+            skip: vec![1],
+        })
+        .await
+        .unwrap();
+    for x in [&mut r, &mut s] {
+        let v = until(x, |v| v.phase == Phase::Done).await;
+        assert_eq!(
+            (v.saved, v.files, v.omitted(), v.done, v.total, v.reused),
+            (1, 1, 2, 3, 3, 0)
+        );
+    }
+    assert_eq!(std::fs::read(to.path().join("local")).unwrap(), b"mine");
+    assert_eq!(std::fs::read(to.path().join("new")).unwrap(), b"abc");
+    assert!(!to.path().join("skip").exists());
+}

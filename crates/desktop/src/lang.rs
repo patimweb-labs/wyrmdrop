@@ -98,6 +98,10 @@ mod tests {
     use super::*;
     #[test]
     fn every_language_is_complete() {
+        assert_eq!(
+            table().len(),
+            include_str!("../assets/lang.tsv").lines().count()
+        );
         for (key, row) in table() {
             assert_eq!(row.len(), ALL.len(), "{key}");
             for (i, v) in row.iter().enumerate() {

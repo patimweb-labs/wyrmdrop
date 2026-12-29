@@ -17,7 +17,7 @@ Dateien und Ordner von Gerät zu Gerät geben, ohne sie irgendwo hochzuladen. Du
 
 | Start | Angebot |
 | --- | --- |
-| ![Zwei Schaltflächen: Senden und Empfangen](docs/start.png) | ![Ada bietet einen Ordner und zwei Dateien an, mit Größen, Zielordner und freiem Platz](docs/angebot.png) |
+| ![Zwei Schaltflächen: Senden und Empfangen](docs/start.png) | ![Finn bietet zwei Dateien an. Beide lassen sich einzeln oder zusammen auswählen.](docs/angebot.png) |
 
 ## Sicher
 
@@ -30,7 +30,7 @@ Der Betreiber des Servers sieht, wer wann mit welcher Internetadresse verbunden 
 
 ## Alles im Blick
 
-Geschwindigkeit mit Verlauf und Spitze, Restzeit, Pause auf beiden Seiten und eine Grenze für das Tempo, damit andere im Haus noch surfen können. Am Ende steht eine Zusammenfassung. Eine Liste früherer Übertragungen wird nicht geführt.
+Geschwindigkeit mit Verlauf und Spitze, Restzeit, Pause auf beiden Seiten und eine Grenze für das Tempo, damit andere im Haus noch surfen können. Die Zusammenfassung trennt übertragene Daten, wiederverwendete Daten und übersprungene Dateien. Beim Fortsetzen prüft die App auch bereits fertig geschriebene Dateien anhand ihrer Prüfsumme. Eine Liste früherer Übertragungen wird nicht geführt.
 
 Zwölf Sprachen, vier Designs, Tray und Autostart wie bei [Wyrmchime](https://github.com/patimweb-labs/wyrmchime):
 
@@ -45,7 +45,7 @@ cp .env.example .env   # Kennwort eintragen
 docker compose up -d --build
 ```
 
-Das Kennwort braucht nur, wer sendet. UDP-Port 8444 am Router ist freiwillig: Mit ihm finden Geräte auch übers Internet einen direkten Weg.
+Das Kennwort braucht nur, wer sendet. Es gilt in der App bis zum Beenden und wird beim nächsten Speichern aus älteren Einstellungsdateien entfernt. UDP-Port 8444 am Router ist freiwillig: Mit ihm finden Geräte auch übers Internet einen direkten Weg.
 
 ## Selbst bauen
 

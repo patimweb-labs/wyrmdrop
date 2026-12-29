@@ -13,6 +13,12 @@ Danach schützt Noise (NNpsk0, ChaCha20-Poly1305) jede Verbindung mit frischen S
 
 ## Geprüft
 
+Beim letzten Linux-Durchlauf bestanden 39 Tests mit `cargo test --workspace --locked`. Die separaten Tests für ein volles Zielmedium und die große Durchsatzmessung liefen bei diesem Durchgang nicht. Formatierung, Workspace-Build und Clippy mit `--all-targets -- -D warnings` waren fehlerfrei.
+
+Zwei getrennte App-Prozesse unter Xvfb übertrugen eine synthetische Datei mit 260 MiB direkt in 57 Sekunden bei einem Limit von 40 Mbit/s. Der Vergleich mit `cmp` bestätigte identische Inhalte. Die abgewählte zweite Datei fehlte wie erwartet im Ziel und erschien als übersprungen im Bericht.
+
+Beim Fortsetzen wird eine nachträglich veränderte Datei auch bei gleicher Größe erkannt. Alte Abschlussvermerke ohne Prüfsumme gelten nicht als Nachweis. Bei „Beide behalten“ kann dadurch eine weitere Kopie entstehen. Unter Windows setzt das Ablegen ohne Überschreiben derzeit ein Dateisystem mit Hardlink-Unterstützung voraus.
+
 `cargo test --workspace`, Vermittler und beide Geräte auf einem Rechner, erfundene Daten.
 
 | Etappe | Prüfung | Ergebnis |
@@ -37,7 +43,7 @@ Danach schützt Noise (NNpsk0, ChaCha20-Poly1305) jede Verbindung mit frischen S
 
 App: zwei echte Fenster auf eigenen Bildschirmen (Xvfb), vom Code bis „Übertragung fertig“, mit Pause und Fortsetzen, Inhalt danach mit `diff -r` verglichen. Dazu Breite 380 Punkte auf Ukrainisch, Einstellungen und drei Designs angesehen. Dateien kamen dabei als Aufrufargumente in die App.
 
-Container: mit Podman gebaut, nur lesbar und ohne Rechte gestartet, `gesund` und `/holen` antworten. `docker compose` selbst lief noch nicht.
+Container: mit Podman gebaut, nur lesbar und ohne Rechte gestartet, `gesund` und `/holen` antworten. Die Compose-Konfiguration bestand `docker compose config -q`. Ein Start über Compose steht noch aus.
 
 Volles Ziel nachstellen: `WYRMDROP_VOLL=/kleiner/ordner cargo test -p wyrmdrop-client a_full_disk -- --ignored`
 
