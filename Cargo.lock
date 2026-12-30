@@ -5159,7 +5159,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wyrmdrop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -5190,7 +5190,7 @@ dependencies = [
 
 [[package]]
 name = "wyrmdrop-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -5212,7 +5212,7 @@ dependencies = [
 
 [[package]]
 name = "wyrmdrop-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -5233,7 +5233,7 @@ dependencies = [
 
 [[package]]
 name = "wyrmdrop-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
